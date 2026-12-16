@@ -1,9 +1,9 @@
 {
   "base": "USD",
   "quote": "CNY",
-  "rate": 6.701737,
+  "rate": 6.707307,
   "source": "open.er-api.com",
   "sourceUrl": "https://open.er-api.com/v6/latest/USD",
-  "fetchedAt": "2026-12-15T23:00:14.153Z",
-  "date": "2026-12-15"
+  "fetchedAt": "2026-12-16T14:18:38.512Z",
+  "date": "2026-12-16"
 }
