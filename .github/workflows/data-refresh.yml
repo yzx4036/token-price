@@ -197,6 +197,21 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: 多源交叉核对（只告警，不改数据）
+        # OpenRouter / LiteLLM 是渠道挂牌价，只用来提示「官方价可能滞后」与「新模型上线」，
+        # 绝不写进 official 条目。CI 上没有本地缓存，必须 --fetch。
+        if: steps.plan.outputs.pull == 'true'
+        run: |
+          OUT="$(node scripts/data/cli.mjs cross-check --fetch 2>&1 || echo 'cross-check 执行失败（不阻断数据刷新）')"
+          echo "$OUT"
+          {
+            echo "### 多源交叉核对"
+            echo ""
+            echo '```'
+            echo "$OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 提交并推送
         # 强制发布时也要提交：构建产物里嵌了汇率的 fetchedAt，
         # 只发不提交会让线上显示一个仓库里查不到的抓取时间，破坏溯源一致性。

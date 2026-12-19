@@ -1,3 +1,4 @@
+import { existsSync, statSync } from 'node:fs';
 import { fetchJson } from './http.mjs';
 import { CliError, PATHS, readJson, relative, slugify, writeJsonAtomic } from './io.mjs';
 import { normalizeModelName } from '../../../src/lib/schema.ts';
@@ -5,6 +6,9 @@ import { normalizeModelName } from '../../../src/lib/schema.ts';
 export const AGGREGATE_SOURCE = 'models.dev';
 export const AGGREGATE_SOURCE_URL = 'https://models.dev/api.json';
 export const AGGREGATE_SOURCE_HOMEPAGE = 'https://models.dev/';
+
+// 默认超时保持 60s（CI 网络够快）；慢网络由 pull --timeout-ms 显式调大。
+export const DEFAULT_PULL_TIMEOUT_MS = 60000;
 
 /**
  * 聚合源只用于补空缺：明确列出允许用聚合数据补位的厂商与每厂商最多收录条数。
@@ -38,17 +42,34 @@ function pickCost(cost) {
   return { input, output, cacheRead, cacheWrite };
 }
 
-export async function downloadModelsDev() {
-  const payload = await fetchJson(AGGREGATE_SOURCE_URL, { timeoutMs: 60000 });
+export function snapshotStats(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new CliError('models.dev 返回结构异常（期望 provider 字典）', { code: 'AGGREGATE_SHAPE' });
   }
   const providers = Object.keys(payload).length;
   const models = Object.values(payload).reduce((sum, provider) => sum + Object.keys(provider?.models ?? {}).length, 0);
+  return { providers, models };
+}
+
+export async function downloadModelsDev({ timeoutMs = DEFAULT_PULL_TIMEOUT_MS } = {}) {
+  let payload;
+  try {
+    payload = await fetchJson(AGGREGATE_SOURCE_URL, { timeoutMs });
+  } catch (error) {
+    if (error instanceof CliError) {
+      throw new CliError(
+        `${error.message}\n` +
+          `提示：网络慢时可加大超时（pull --timeout-ms 900000），或先用其他方式把快照下载到本地，再 pull --cache-file <路径> 离线重建。`,
+        { code: error.code },
+      );
+    }
+    throw error;
+  }
+  const stats = snapshotStats(payload);
   // 缓存目录被 gitignore，全新检出的机器上没有 .cache/，必须靠 writeJsonAtomic 建目录，
   // 否则 CI 上 pull 会直接 ENOENT 失败。
   writeJsonAtomic(PATHS.modelsDevCache, payload);
-  return { payload, stats: { providers, models } };
+  return { payload, stats };
 }
 
 /** 从 models.dev 快照挑选聚合条目（确定性：按 release_date 倒序取前 N 条） */
@@ -132,25 +153,47 @@ export function buildAggregateEntries(payload, providers, fetchedAt) {
   return { entries, perProvider };
 }
 
-export async function runPullCommand({ now = new Date() } = {}) {
+export async function runPullCommand({
+  now = new Date(),
+  timeoutMs = DEFAULT_PULL_TIMEOUT_MS,
+  cacheFile = null,
+  aggregateFile = PATHS.aggregate,
+} = {}) {
   const providers = readJson(PATHS.providers);
-  const { payload, stats } = await downloadModelsDev();
-  const fetchedAt = now.toISOString();
+  let payload;
+  let stats;
+  let fetchedAt;
+  let source;
+  if (cacheFile) {
+    // 离线重建：不联网、不覆盖 .cache 快照；抓取时间取快照文件 mtime，不冒充「刚刚抓的」。
+    if (!existsSync(cacheFile)) {
+      throw new CliError(`快照不存在：${cacheFile}\n先下载快照，或去掉 --cache-file 走联网拉取。`, { code: 'SNAPSHOT_MISSING' });
+    }
+    payload = readJson(cacheFile);
+    stats = snapshotStats(payload);
+    fetchedAt = statSync(cacheFile).mtime.toISOString();
+    source = 'cache';
+  } else {
+    ({ payload, stats } = await downloadModelsDev({ timeoutMs }));
+    fetchedAt = now.toISOString();
+    source = 'network';
+  }
   const { entries, perProvider } = buildAggregateEntries(payload, providers, fetchedAt);
-  const aggregateFile = {
+  const aggregateData = {
     source: AGGREGATE_SOURCE,
     sourceUrl: AGGREGATE_SOURCE_URL,
     fetchedAt,
     providerStats: stats,
     entries,
   };
-  writeJsonAtomic(PATHS.aggregate, aggregateFile);
+  writeJsonAtomic(aggregateFile, aggregateData);
   return {
     stats,
     fetchedAt,
+    source,
     aggregateCount: entries.length,
     perProvider,
-    cachePath: relative(PATHS.modelsDevCache),
-    aggregatePath: relative(PATHS.aggregate),
+    cachePath: cacheFile ? cacheFile : relative(PATHS.modelsDevCache),
+    aggregatePath: aggregateFile === PATHS.aggregate ? relative(aggregateFile) : aggregateFile,
   };
 }

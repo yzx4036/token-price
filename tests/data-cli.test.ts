@@ -76,6 +76,48 @@ describe('数据 CLI 的失败语义（v0.11.0 裁定 R14）', () => {
     const result = run(['discover', '--top', '2', '--cache-file', FIXTURE]);
     expect(result.status).toBe(0);
   });
+
+  it('pull --timeout-ms 缺值直接报错，不许静默回落默认值', () => {
+    const result = run(['pull', '--timeout-ms']);
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('--timeout-ms');
+  });
+
+  it('pull --timeout-ms 0 越界报错', () => {
+    const result = run(['pull', '--timeout-ms', '0']);
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('--timeout-ms');
+  });
+
+  it('pull --cache-file 缺值直接报错', () => {
+    const result = run(['pull', '--cache-file']);
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('--cache-file');
+  });
+
+  it('pull --cache-file 指向不存在的快照：报错且不联网', () => {
+    const result = run(['pull', '--cache-file', 'missing-snapshot.json']);
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('快照不存在');
+  });
+
+  it('cross-check --timeout-ms 缺值直接报错', () => {
+    const result = run(['cross-check', '--timeout-ms']);
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('--timeout-ms');
+  });
+
+  it('cross-check --timeout-ms 0 越界报错', () => {
+    const result = run(['cross-check', '--timeout-ms', '0']);
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('--timeout-ms');
+  });
+
+  it('cross-check 缺本地缓存时报错且不联网', () => {
+    const result = run(['cross-check', '--openrouter-file', 'missing-openrouter.json']);
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain('本地缓存不存在');
+  });
 });
 
 describe('数据 CLI 的基本行为', () => {

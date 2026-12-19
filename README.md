@@ -96,6 +96,8 @@ node scripts/data/cli.mjs pull
 - 聚合条目一律标 `aggregate`，页面显示「聚合数据 · 未核官方页」。
 - 聚合条目**永远不会**覆盖同 id 或同模型的 `official` 条目。
 - 只给白名单里的厂商补位（OpenAI、xAI、Mistral、Cohere、Meta、Kimi、智谱、小米、阶跃），已官方页的厂商不在白名单里。
+- 网络慢导致下载超时：`node scripts/data/cli.mjs pull --timeout-ms 900000`（默认 60 秒）。
+- 已经有快照文件时可以不联网重建：`node scripts/data/cli.mjs pull --cache-file .cache/models-dev.json`（数据时间取该文件 mtime，不冒充刚抓的）。
 
 ### 4. 新增一条价格（最常用）
 
@@ -150,6 +152,17 @@ node scripts/data/cli.mjs drift
 ```
 
 输出「本地 official 值 vs 聚合值」差异表（阈值 5%），以及聚合源里找不到对应模型的条目数。它**绝不改写任何文件**，用来发现「官方涨价了但站点还没更新」。
+
+### 6.5 多源交叉核对（OpenRouter / LiteLLM，只读）
+
+```bash
+node scripts/data/cli.mjs cross-check --fetch   # 联网抓取后对拍
+node scripts/data/cli.mjs cross-check            # 复用 .cache 下的本地快照
+```
+
+把 official 条目分别与 OpenRouter、LiteLLM 两个渠道源对拍（阈值 5%，人民币按汇率折 USD）。
+同厂商同名多档（峰谷、阶梯、批量）不硬比，单独计数；同名候选价格互相矛盾时标「歧义」，不猜。
+这两个源是**渠道挂牌价**，可能有加价或折扣，永远不能写进 official 条目，差异只用于提示人工复核。
 
 ### 7. 一键校验 + 构建 + 发布
 
@@ -288,6 +301,7 @@ npm run publish                     # verify → typecheck → test → build �
 | 汇率 | ✅ 每天 | |
 | 聚合 token 单价（75 条） | ✅ 每周 | 只覆盖 11 家在 `AGGREGATE_LIMITS` 白名单里的厂商 |
 | 官方 token 单价（147 条） | ❌ | 人工核验，永不自动覆盖 |
+| OpenRouter / LiteLLM 交叉核对 | ⚠️ 只告警 | 每周随聚合快照跑一次，只写 Actions 摘要，不改数据 |
 | **订阅套餐月费（63 档）** | ⚠️ 只告警 | 见下 |
 
 订阅套餐不会自动改价，因为改档位、改额度语义、换计量单位都不是「改个数字」，机器判定容易误伤。改为每周跑一次 `plans-drift`：检查当初录入的月费是否还出现在官方页上，结果写进 Actions 摘要。

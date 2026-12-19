@@ -6,6 +6,7 @@ import { formatPlansTierDiscoveryReport, runPlansTierDiscoveryCommand } from './
 import { formatBenchmarksDriftReport, runBenchmarksDriftCommand } from './lib/benchmarks-drift.mjs';
 import { ADD_USAGE, addEntry, describeEntry } from './lib/add.mjs';
 import { formatDiscoverReport, runDiscoverCommand } from './lib/discover.mjs';
+import { formatCrossCheckReport, runCrossCheckCommand } from './lib/cross-check.mjs';
 import { formatOfficialPriceDriftReport, parseOfficialPriceDriftArgs, runOfficialPriceDriftCommand } from './lib/official-price-drift.mjs';
 import { formatDriftReport, runDriftCommand } from './lib/drift.mjs';
 import { runRateCommand } from './lib/fx.mjs';
@@ -28,6 +29,7 @@ const HELP = `AI Token Pricing 数据维护 CLI（v0.2.0）
   verify    校验全部数据（schema + 厂商存在性 + 溯源完整性），输出问题清单与统计
             --check-sources 附加来源可达性抽查（默认关闭，只产出提醒，不是发布门禁）
   drift     把本地 official 值与聚合源对拍，只报告差异，不改写任何文件
+  cross-check  把本地 official 值与 OpenRouter / LiteLLM 两个渠道源交叉核对，只读
   discover  扫聚合源找出「未收录厂商」与「被上限挤掉的模型」，只报告不写数据文件（加 --pull 会先更新聚合快照与生成物）
   official-price-drift  对拍三家官方 Markdown 价格与仓库条目，只告警不改数据
   benchmarks-drift  对拍 AA 快照的分数、档位与 slug，只读
@@ -65,11 +67,14 @@ const COMMAND_HELP = {
 主源 https://open.er-api.com/v6/latest/USD，失败自动回落 https://api.frankfurter.app/latest?from=USD&to=CNY。
 写入 src/data/generated/fx.generated.json：{base, quote, rate, source, sourceUrl, fetchedAt, date}。
 两个源都失败时不写文件、退出码非 0。`,
-  pull: `用法：node scripts/data/cli.mjs pull [--json]
+  pull: `用法：node scripts/data/cli.mjs pull [--json] [--timeout-ms N] [--cache-file PATH]
 
 下载 ${AGGREGATE_SOURCE} 快照到 .cache/models-dev.json，打印厂商/模型统计，
 并按「聚合补位白名单」重建 src/data/generated/aggregate.generated.json。
-聚合条目一律标 provenance=aggregate，绝不覆盖 official 条目。`,
+聚合条目一律标 provenance=aggregate，绝不覆盖 official 条目。
+
+--timeout-ms N    整次下载（含正文）的超时，默认 60000；慢网络可调到 900000
+--cache-file P    不联网，直接读已有快照 P 重建生成物（数据时间取该文件 mtime）`,
   add: ADD_USAGE,
   verify: `用法：node scripts/data/cli.mjs verify [--json] [--check-sources]
 
@@ -88,6 +93,14 @@ const COMMAND_HELP = {
 把 src/data/entries/api.json 里的 official 条目与 .cache/models-dev.json 对拍，
 输出「本地值 vs 聚合值」差异表。缓存不存在时先自动 pull。
 只报告，绝不改写任何数据文件。`,
+  'cross-check': `用法：node scripts/data/cli.mjs cross-check [--json] [--fetch] [--timeout-ms N]
+
+把 official 条目分别与 OpenRouter、LiteLLM 两个渠道源对拍（阈值 5%，USD 口径）。
+--fetch         本次联网抓取（默认只读 .cache 下的本地快照，缺失即报错）
+--timeout-ms N  单源抓取超时，默认 60000（1..1800000）
+
+只读：不写任何数据文件。渠道挂牌价可能有加价/折扣，永远不能写进 official 条目；
+差异只用于提示「官方页可能已改价」或「新模型上线」。`,
   discover: `用法：node scripts/data/cli.mjs discover [--json] [--top N] [--cache-file PATH] [--pull]
 
 扫 .cache/models-dev.json，输出两类候选，供人工判断要不要收录：
@@ -224,10 +237,23 @@ async function main() {
       return;
     }
     case 'pull': {
-      const result = await runPullCommand();
+      const { values, flags } = parseArgs(rest);
+      // 缺值参数不静默回落（与 discover 同一纪律）：--timeout-ms / --cache-file 后面必须有值。
+      if (flags.has('timeout-ms')) throw new CliError('--timeout-ms 需要一个整数毫秒值', { code: 'BAD_ARGUMENT' });
+      if (flags.has('cache-file')) throw new CliError('--cache-file 需要一个路径', { code: 'BAD_ARGUMENT' });
+      let timeoutMs;
+      if (values['timeout-ms'] !== undefined) {
+        const parsed = Number(values['timeout-ms']);
+        if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 1800000) {
+          throw new CliError('--timeout-ms 必须为 1..1800000 的整数', { code: 'BAD_ARGUMENT' });
+        }
+        timeoutMs = parsed;
+      }
+      const cacheFile = values['cache-file'] ? resolve(process.cwd(), values['cache-file']) : null;
+      const result = await runPullCommand({ timeoutMs, cacheFile });
       if (json) return printJson({ ok: true, ...result });
       process.stdout.write(`== 聚合源拉取 ==\n`);
-      process.stdout.write(`快照：${result.cachePath}（${result.stats.providers} 厂商 / ${result.stats.models} 模型）\n`);
+      process.stdout.write(`${result.source === 'cache' ? '离线重建（未联网）' : '联网拉取'}：${result.cachePath}（${result.stats.providers} 厂商 / ${result.stats.models} 模型，数据时间 ${result.fetchedAt}）\n`);
       process.stdout.write(`生成物：${result.aggregatePath}（收录 ${result.aggregateCount} 条 aggregate 条目）\n`);
       process.stdout.write('各厂商收录条数：\n');
       for (const item of result.perProvider) {
@@ -329,6 +355,32 @@ async function main() {
       const result = await runDriftCommand({ entriesFile, cacheFile, allowPull });
       if (json) printJson(result);
       else process.stdout.write(`${formatDriftReport(result)}\n`);
+      return;
+    }
+    case 'cross-check': {
+      const { values, flags } = parseArgs(rest);
+      if (flags.has('timeout-ms')) throw new CliError('--timeout-ms 需要一个整数毫秒值', { code: 'BAD_ARGUMENT' });
+      if (flags.has('entries-file')) throw new CliError('--entries-file 需要一个路径', { code: 'BAD_ARGUMENT' });
+      let timeoutMs;
+      if (values['timeout-ms'] !== undefined) {
+        const parsed = Number(values['timeout-ms']);
+        if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 1800000) {
+          throw new CliError('--timeout-ms 必须为 1..1800000 的整数', { code: 'BAD_ARGUMENT' });
+        }
+        timeoutMs = parsed;
+      }
+      const sourceFiles = {};
+      for (const id of ['openrouter', 'litellm']) {
+        if (values[`${id}-file`] !== undefined) sourceFiles[id] = values[`${id}-file`];
+      }
+      const result = await runCrossCheckCommand({
+        entriesFile: values['entries-file'] ? resolve(process.cwd(), values['entries-file']) : undefined,
+        fetchSources: flags.has('fetch'),
+        sourceFiles,
+        timeoutMs,
+      });
+      if (json) printJson(result);
+      else process.stdout.write(`${formatCrossCheckReport(result)}\n`);
       return;
     }
     case 'publish': {

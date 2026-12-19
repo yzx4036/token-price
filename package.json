@@ -19,6 +19,7 @@
     "data:pull": "node scripts/data/cli.mjs pull",
     "data:verify": "node scripts/data/cli.mjs verify",
     "data:drift": "node scripts/data/cli.mjs drift",
+    "data:cross-check": "node scripts/data/cli.mjs cross-check",
     "data:add": "node scripts/data/cli.mjs add",
     "publish": "node scripts/data/cli.mjs publish",
     "domain": "node scripts/site-domain.mjs",
