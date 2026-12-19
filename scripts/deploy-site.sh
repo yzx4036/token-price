@@ -37,8 +37,11 @@ npm test -- --run
 npm run build
 
 # 产物门禁：六条路由必须各自产出预渲染 HTML，且站内链接带 base 前缀
+# --base 不显式传：门禁默认读 PUBLIC_BASE_PATH，而上面对 node（原生 Windows 程序）
+# 传 /token-price 这类类 Unix 路径时，MSYS/Git-bash 会把它改写成 C:/Program Files/Git/...。
+# 走环境变量 + 调用方的 MSYS2_ENV_CONV_EXCL/MSYS_NO_PATHCONV 才能保住原值。
 echo "==> 产物门禁：预渲染与 base 前缀"
-"$NODE_BIN" scripts/verify-static-build.mjs --dist dist --base "/$SITE_SUBPATH/"
+"$NODE_BIN" scripts/verify-static-build.mjs --dist dist
 
 if [ ! -f "$REPO_ROOT/dist/index.html" ]; then
   echo "ERROR: dist/index.html 不存在，构建未产出" >&2
